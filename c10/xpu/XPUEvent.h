@@ -80,9 +80,14 @@ struct XPUEvent {
   }
 
   void record(const XPUStream& stream) {
+    namespace syclex = sycl::ext::oneapi::experimental;
     if (!isCreated()) {
       device_index_ = stream.device_index();
+#if SYCL_COMPILER_VERSION >= 20260200
+      createEvent();
+#else
       assignEvent(stream.queue());
+#endif
       const c10::impl::PyInterpreter* interp = c10::impl::GPUTrace::get_trace();
       if (C10_UNLIKELY(interp)) {
         (*interp)->trace_gpu_event_creation(
@@ -96,8 +101,13 @@ struct XPUEvent {
           " does not match recording stream's device ",
           stream.device_index(),
           ".");
+#if SYCL_COMPILER_VERSION < 20260200
       reassignEvent(stream.queue());
+#endif
     }
+#if SYCL_COMPILER_VERSION >= 20260200
+    syclex::enqueue_signal_event(stream.queue(), *event_);
+#endif
     const c10::impl::PyInterpreter* interp = c10::impl::GPUTrace::get_trace();
     if (C10_UNLIKELY(interp)) {
       (*interp)->trace_gpu_event_record(
@@ -109,9 +119,14 @@ struct XPUEvent {
 
   void block(const XPUStream& stream) {
     if (isCreated()) {
+#if SYCL_COMPILER_VERSION >= 20260200
+      sycl::ext::oneapi::experimental::enqueue_wait_event(
+          stream.queue(), *event_);
+#else
       std::vector<sycl::event> event_list{event()};
       // Make this stream wait until event_ is completed.
       stream.queue().ext_oneapi_submit_barrier(event_list);
+#endif
       const c10::impl::PyInterpreter* interp = c10::impl::GPUTrace::get_trace();
       if (C10_UNLIKELY(interp)) {
         (*interp)->trace_gpu_event_wait(
@@ -154,6 +169,7 @@ struct XPUEvent {
   }
 
  private:
+#if SYCL_COMPILER_VERSION < 20260200
   void assignEvent(sycl::queue& queue) {
     if (enable_timing_) {
       event_ = std::make_unique<sycl::event>(
@@ -167,6 +183,14 @@ struct XPUEvent {
     event_.reset();
     assignEvent(queue);
   }
+#else
+  void createEvent() {
+    namespace syclex = sycl::ext::oneapi::experimental;
+    event_ = std::make_unique<sycl::event>(syclex::make_event(
+        c10::xpu::get_device_context(),
+        syclex::properties{syclex::enable_profiling{enable_timing_}}));
+  }
+#endif
 
   bool enable_timing_ = false;
   c10::DeviceIndex device_index_ = -1;
